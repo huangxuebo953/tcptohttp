@@ -1,0 +1,22 @@
+# 环境变量与密钥
+.env
+.env.*
+!.env.example
+servers/.env
+
+# Go 编译产物
+*.exe
+*.dll
+*.so
+*.dylib
+/HttpToTcp
+/vendor/
+
+# PHP / Laravel
+/vendor/
+/node_modules/
+/storage/*.key
+
+# 编辑器与系统缓存
+.DS_Store
+Thumbs.db
