@@ -10,6 +10,8 @@ servers/.env
 *.so
 *.dylib
 /HttpToTcp
+/client/data/async_data.db
+/servers/httptotcp
 /vendor/
 
 # PHP / Laravel

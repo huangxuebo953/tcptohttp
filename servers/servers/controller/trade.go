@@ -1,12 +1,13 @@
 package controller
 
 import (
+	"HttpToTcp/proto"
+	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
-
-	"HttpToTcp/proto"
 
 	"github.com/gin-gonic/gin"
 )
@@ -23,12 +24,42 @@ type Trade struct {
 	reqSeq atomic.Uint64
 }
 
+type PushReq struct {
+	TargetID int    `json:"target_id" form:"target_id" binding:"required"`
+	MsgType  int    `json:"msg_type" form:"msg_type"`
+	Success  *bool  `json:"success" form:"success"`
+	Describe string `json:"describe" form:"describe"`
+	Content  string `json:"content" form:"content" binding:"required"`
+}
+
 func NewTrade(sender MessageSender) *Trade {
 	return &Trade{Sender: sender}
 }
 
 func (t *Trade) nextReqID() string {
 	return strconv.FormatUint(t.reqSeq.Add(1), 10)
+}
+
+func (a *Trade) Inquire(c *gin.Context) {
+	fmt.Println("Inquire!!!")
+	var msg proto.BasisMessage
+	if err := c.ShouldBindJSON(&msg); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "参数错误: " + err.Error()})
+		return
+	}
+
+	if strings.TrimSpace(msg.Content) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "参数错误: Content/content 不能为空"})
+		return
+	}
+	msgType := msg.Type
+	if msgType == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "错误的消息类型: "})
+	}
+
+	raw := strings.TrimSpace(msg.Content)
+
+	ForwardClientHTTP(c, a.Sender, msg.TargetID, msgType, http.MethodPost, "/dealing/user/inquire", raw)
 }
 
 func (t *Trade) Personal(c *gin.Context) {

@@ -32,6 +32,8 @@ type Client struct {
 	id        int
 	uuid      uuid.UUID
 	conn      net.Conn
+	reader    *bufio.Reader // 复用同一个 Reader，避免丢缓冲
+	initMsg   string        // 首包（通常为 Auth）
 	send      chan []byte
 	manager   *ClientManager
 	done      chan struct{}
@@ -64,20 +66,40 @@ func Init(addr string) *ClientManager {
 				fmt.Println("Listen.Accept failed, err:", err)
 				continue
 			}
-			client := &Client{
-				uuid:    uuid.Must(uuid.NewV4()),
-				conn:    conn,
-				send:    make(chan []byte, 256),
-				done:    make(chan struct{}),
-				manager: m,
-			}
-			m.register <- client
-			go client.Read()
-			go client.Write()
-			go client.Ping()
+			go m.handleConn(conn)
 		}
 	}()
 	return m
+}
+
+func (m *ClientManager) handleConn(conn net.Conn) {
+	// 1. 首包超时，挡住只建连不发包的扫描器
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+
+	// 2. 用现有协议解码读取第一帧（按你 client/proto 的实际函数名替换）
+	reader := bufio.NewReader(conn)
+	msgStr, err := proto.Decode(reader)
+	if err != nil {
+		_ = conn.Close()
+		return
+	}
+
+	fmt.Println("新客户端请求登录:", msgStr)
+
+	_ = conn.SetReadDeadline(time.Time{})
+	client := &Client{
+		uuid:    uuid.Must(uuid.NewV4()),
+		conn:    conn,
+		reader:  reader,
+		initMsg: msgStr,
+		send:    make(chan []byte, 256),
+		done:    make(chan struct{}),
+		manager: m,
+	}
+	m.register <- client
+	go client.Read()
+	go client.Write()
+	// go client.Ping()
 }
 
 func (m *ClientManager) SetSigner(s *security.Signer) {
@@ -100,14 +122,11 @@ func (m *ClientManager) Start() {
 			m.clients[conn] = true
 			count := len(m.clients)
 			m.mu.Unlock()
-			fmt.Println("a new connected register uuid->", conn.uuid, "client info", count)
+			fmt.Println("TCP已接入->", conn.uuid, "client info", count)
 
 		case conn := <-m.unregister:
 			m.mu.Lock()
-			if _, ok := m.clients[conn]; ok {
-				close(conn.send)
-				delete(m.clients, conn)
-			}
+			delete(m.clients, conn)
 			if conn.id > 0 {
 				if cur, ok := m.cidPool[conn.id]; ok && cur == conn {
 					delete(m.cidPool, conn.id)
@@ -138,7 +157,58 @@ func parseAuthID(content string) int {
 // 读取消息
 func (c *Client) Read() {
 	defer c.conn.Close()
-	reader := bufio.NewReader(c.conn)
+
+	reader := c.reader
+	if reader == nil {
+		reader = bufio.NewReader(c.conn)
+	}
+
+	handleRaw := func(raw string) bool {
+		fmt.Println("收到客户端的原始数据:", raw)
+
+		var msg proto.BasisMessage
+		if err := json.Unmarshal([]byte(raw), &msg); err != nil {
+			c.failAndUnregister("json_unmarshal_failed", err)
+			return false
+		}
+		if s := c.manager.getSigner(); s != nil {
+			if err := s.Verify(msg); err != nil {
+				c.failAndUnregister("sign_verify_failed", err)
+				return false
+			}
+		}
+
+		switch msg.Type {
+		case proto.Auth:
+			if !c.handleAuth(msg.Content) {
+				fmt.Println("登录失败", c.id)
+				return false
+			}
+			fmt.Printf("登录成功 uuid=%s cid=%d\n", c.uuid, c.id)
+		case proto.Charge:
+			if !c.resolveReply(msg, "充值回调") {
+				status := "失败"
+				if msg.Success {
+					status = "成功"
+				}
+				fmt.Printf("客户端 cid=%d 业务处理%s: %s\n", c.id, status, msg.Content)
+			}
+		default:
+			if !c.resolveReply(msg, "回执") {
+				fmt.Println("未定义请求")
+			}
+		}
+		return true
+	}
+
+	if c.initMsg != "" {
+		first := c.initMsg
+		c.initMsg = ""
+		if !handleRaw(first) {
+			return
+		}
+	}
+
 	for {
 		raw, err := proto.Decode(reader)
 		if err != nil {
@@ -149,46 +219,19 @@ func (c *Client) Read() {
 			c.failAndUnregister(reason, err)
 			return
 		}
-		fmt.Println("收到客户端的原始数据:", raw)
-
-		var msg proto.BasisMessage
-		if err := json.Unmarshal([]byte(raw), &msg); err != nil {
-			c.failAndUnregister("json_unmarshal_failed", err)
+		if !handleRaw(raw) {
 			return
 		}
-
-		if s := c.manager.getSigner(); s != nil {
-			if err := s.Verify(msg); err != nil {
-				c.failAndUnregister("sign_verify_failed", err)
-				return
-			}
-		}
-
-		switch msg.Type {
-		case proto.Auth:
-			if !c.handleAuth(msg.Content) {
-				fmt.Println("登录失败 重复登录")
-				return
-			}
-			fmt.Println("登录成功")
-		case proto.Charge:
-			if c.manager != nil && c.manager.ResolveReply(c.id, msg) {
-				fmt.Printf("收到客户端 cid=%d 充值回调 [ReqID=%s, Success=%v]: %s\n", c.id, msg.ReqID, msg.Success, msg.Content)
-				continue
-			}
-			if msg.Success {
-				fmt.Printf("客户端 cid=%d 业务处理成功: %s\n", c.id, msg.Content)
-			} else {
-				fmt.Printf("客户端 cid=%d 业务处理失败: %s\n", c.id, msg.Content)
-			}
-		default:
-			if c.manager != nil && c.manager.ResolveReply(c.id, msg) {
-				fmt.Printf("收到客户端 cid=%d 回执 [ReqID=%s, Type=%d, Success=%v]: %s\n", c.id, msg.ReqID, msg.Type, msg.Success, msg.Content)
-				continue
-			}
-			fmt.Println("未定义请求")
-		}
 	}
+}
+
+func (c *Client) resolveReply(msg proto.BasisMessage, label string) bool {
+	if c.manager == nil || !c.manager.ResolveReply(c.id, msg) {
+		return false
+	}
+	fmt.Printf("收到客户端 cid=%d %s [ReqID=%s, Type=%d, Success=%v]: %s\n",
+		c.id, label, msg.ReqID, msg.Type, msg.Success, msg.Content)
+	return true
 }
 
 func (c *Client) handleAuth(content string) bool {
@@ -199,8 +242,8 @@ func (c *Client) handleAuth(content string) bool {
 		return false
 	}
 	if !c.manager.bindCID(c, cid) {
-		_ = c.sendMessage("", proto.Failed, false, "auth_failed", fmt.Sprintf("cid %d already in pool", cid))
-		c.failAndUnregister("duplicate_cid", fmt.Errorf("cid %d already online", cid))
+		_ = c.sendMessage("", proto.Failed, false, "auth_failed", "bind cid failed")
+		c.failAndUnregister("bind_cid_failed", nil)
 		return false
 	}
 	_ = c.sendMessage("", proto.Success, true, "auth_ok", fmt.Sprintf("verified id=%d", c.id))
@@ -227,7 +270,7 @@ func (c *Client) Write() {
 }
 
 func (c *Client) Ping() {
-	ticker := time.NewTicker(3 * time.Second)
+	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 	for {
 		select {
@@ -305,8 +348,8 @@ func (manager *ClientManager) SendToClient(targetID int, msgType int, success bo
 	return manager.SendToClientWithReqID(targetID, "", msgType, success, describe, content)
 }
 
-func (manager *ClientManager) SendToClientWithReqID(targetID int, reqID string, msgType int, success bool, describe, content string) error {
-	frame, err := manager.buildMessageFrame(reqID, msgType, success, describe, content)
+func (manager *ClientManager) SendToClientWithReqID(targetID int, reqID string, msgType int, success bool, model, content string) error {
+	frame, err := manager.buildMessageFrame(reqID, msgType, success, model, content)
 	if err != nil {
 		return err
 	}
@@ -321,24 +364,33 @@ func (manager *ClientManager) SendToClientWithReqID(targetID int, reqID string, 
 	return target.enqueueFrame(frame, 2*time.Second)
 }
 
-// bindCID 尝试将客户端绑定到 cid；若池中已存在其他同 cid 连接则返回 false
+// bindCID 将客户端绑定到 cid；同一连接重复认证放行，新连接则顶替旧连接
 func (m *ClientManager) bindCID(c *Client, cid int) bool {
 	if m == nil || c == nil || cid <= 0 {
 		return false
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
 
-	if existing, ok := m.cidPool[cid]; ok && existing != nil && existing != c {
-		return false
+	m.mu.Lock()
+	existing, ok := m.cidPool[cid]
+	if ok && existing != nil && existing == c {
+		m.mu.Unlock()
+		return true
 	}
+
 	if c.id > 0 && c.id != cid {
 		if cur, ok := m.cidPool[c.id]; ok && cur == c {
 			delete(m.cidPool, c.id)
 		}
 	}
+
 	c.id = cid
 	m.cidPool[cid] = c
+	m.mu.Unlock()
+
+	if ok && existing != nil && existing != c {
+		fmt.Printf("CID %d 重复登录(可能是客户端掉线导致)，新连接 %s 顶替旧连接 %s\n", cid, c.uuid, existing.uuid)
+		existing.failAndUnregister("replaced_by_new_conn", fmt.Errorf("cid %d reconnected", cid))
+	}
 	return true
 }
 

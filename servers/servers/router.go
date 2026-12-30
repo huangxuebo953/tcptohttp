@@ -12,7 +12,7 @@ func NewRouter(manager *ClientManager) *gin.Engine {
 	trade := controller.NewTrade(manager)
 	tradeGroup := router.Group("/dealing")
 	{
-		tradeGroup.POST("/personal", trade.Personal)
+		tradeGroup.POST("/user/inquire", trade.Inquire)
 	}
 
 	access := controller.NewAccess(manager)

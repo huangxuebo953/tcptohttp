@@ -229,7 +229,7 @@ func runOnce(cfg Config, signer *security.Signer) error {
 
 			status := "OK"
 			if !reply.Success {
-				status = "FAIL"
+				status = "FAIL!"
 			}
 			log.Printf("<- [%s] %s type=%d desc=%s (%s)", shortReqID, status, m.Type, m.Describe, cost)
 

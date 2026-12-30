@@ -70,6 +70,8 @@ func ForwardClientHTTP(
 	}
 
 	resp, err := manager.WaitReply(targetID, reqID, forwardReplyTimeout)
+
+	fmt.Println("desc", resp)
 	if err != nil {
 		c.JSON(http.StatusGatewayTimeout, gin.H{
 			"code":   504,
@@ -91,7 +93,6 @@ func ForwardClientHTTP(
 			desc = "客户端执行失败"
 		}
 	}
-
 	out := gin.H{
 		"code":   code,
 		"msg":    desc,

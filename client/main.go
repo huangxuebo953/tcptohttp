@@ -5,7 +5,6 @@ import (
 	"HttpToTcp/app/access"
 	"HttpToTcp/app/async"
 	"HttpToTcp/app/dealing"
-	"HttpToTcp/proto"
 	security "HttpToTcp/utils"
 	"context"
 	"flag"
@@ -133,9 +132,6 @@ func main() {
 		ReconnectDelay: fileCfg.reconnectDelay(),
 		Router:         app.NewRouter(),
 		Deps: app.Deps{
-			Inquire: func(ctx context.Context, msg proto.BasisMessage) (string, bool, string, error) {
-				return "", false, "", nil
-			},
 			ListDevice: hk.DeviceListHandler,
 			AddDevice:  hk.AddDeviceHandler,
 			DelDevice:  hk.DelDeviceHandler,
@@ -143,6 +139,7 @@ func main() {
 			SaveUser:   hk.SaveUserHandler,
 			SaveFace:   hk.SaveFaceHandler,
 			DelUser:    hk.DelUserHandler,
+			Inquire:    orderCtrl.Inquire,
 			Recharge:   orderCtrl.SaveOrders,
 		},
 	}

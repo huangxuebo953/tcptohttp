@@ -1,6 +1,7 @@
 package dealing
 
 import (
+	"HttpToTcp/app/dealing/plugins"
 	"HttpToTcp/proto"
 	"context"
 	"encoding/json"
@@ -113,6 +114,68 @@ func (c *RechargeTCPController) worker(ctx context.Context) {
 			_, _ = c.saveAndNotify(task.order)
 		}
 	}
+}
+
+// resolveProvider 纯按插件层配置/环境变量决定版本，不接受请求体覆盖。
+func (c *RechargeTCPController) resolveProvider() (plugins.Provider, error) {
+	version := plugins.DefaultVersion()
+	switch strings.ToLower(strings.TrimSpace(version)) {
+	case "", "v3", "yhcv3":
+		return plugins.DefaultClient()
+	case "v2", "yhcv2":
+		return nil, fmt.Errorf("yhcv2 provider not implemented yet")
+	case "v1", "yhcv1":
+		return nil, fmt.Errorf("yhcv1 provider not implemented yet")
+	default:
+		return nil, fmt.Errorf("unsupported canteen version: %s", version)
+	}
+}
+
+type RequestMeta struct {
+	Method string `json:"method"`
+	Path   string `json:"path"`
+	Body   string `json:"body"`
+}
+
+func (c *RechargeTCPController) Inquire(ctx context.Context, msg proto.BasisMessage) (string, bool, string, error) {
+	var jsonData RequestMeta
+	if err := json.Unmarshal([]byte(msg.Content), &jsonData); err != nil {
+		return `{"code":400,"msg":"解析失败"}`, false, "", nil
+	}
+
+	fmt.Println("msg.Context:", jsonData)
+	provider, err := c.resolveProvider()
+	if err != nil {
+		resp, _ := json.Marshal(map[string]any{
+			"code": 500,
+			"msg":  "售饭系统客户端未初始化",
+			"err":  err.Error(),
+		})
+		return string(resp), false, err.Error(), err
+	}
+
+	opCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	account, err := provider.LookupAccountID(opCtx, jsonData.Body)
+	if err != nil {
+		resp, _ := json.Marshal(map[string]any{
+			"code": 502,
+			"msg":  "查询售饭账户失败!",
+			"err":  err.Error(),
+		})
+		return string(resp), false, err.Error(), err
+	}
+
+	resp, _ := json.Marshal(map[string]any{
+		"provider": provider.Name(),
+		"id":       account.ID,
+		"name":     account.Name,
+		"no":       account.No,
+		"card_no":  account.CardNo,
+		"amount":   account.CashAmount,
+	})
+	return string(resp), true, "", nil
 }
 
 func (c *RechargeTCPController) SaveOrders(ctx context.Context, msg proto.BasisMessage) (string, bool, string, error) {

@@ -42,8 +42,8 @@ type Deps struct {
 
 func DefaultRoutes(deps Deps) []Route {
 	return []Route{
-		{Key: "tcp:/dealing/inquire", Mode: ModeTCP, Handler: deps.Inquire},
-		{Key: "tcp:/dealing/recharge", Mode: ModeTCP, Handler: deps.Recharge},
+		{Key: "http:/dealing/user/inquire", Mode: ModeHTTP, Handler: deps.Inquire},
+		{Key: "tcp:/dealing/user/recharge", Mode: ModeTCP, Handler: deps.Recharge},
 		{Key: "http:/access/device/list", Mode: ModeHTTP, Handler: deps.ListDevice},
 		{Key: "http:/access/device/add", Mode: ModeHTTP, Handler: deps.AddDevice},
 		{Key: "http:/access/device/del", Mode: ModeHTTP, Handler: deps.DelDevice},
@@ -85,10 +85,10 @@ type httpForwardArgs struct {
 func resolveKey(msg proto.BasisMessage) string { // 路由匹配
 	desc := strings.TrimSpace(msg.Describe)
 	if msg.Type == 201 || desc == "充值" {
-		return "tcp:/dealing/recharge"
+		return "tcp:/dealing/user/recharge"
 	}
 	if msg.Type == 202 {
-		return "tcp:/dealing/deduct"
+		return "tcp:/dealing/user/deduct"
 	}
 
 	if desc == "http" || msg.Type == 300 {

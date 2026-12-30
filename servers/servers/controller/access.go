@@ -50,7 +50,7 @@ type delDeviceContent struct {
 }
 
 func (a *Access) ListDevice(c *gin.Context) {
-	var req AccessPushReq
+	var req proto.BasisMessage
 	if err := c.ShouldBind(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "参数错误: " + err.Error()})
 		return
@@ -62,12 +62,7 @@ func (a *Access) ListDevice(c *gin.Context) {
 		return
 	}
 
-	msgType := req.MsgType
-	if msgType == 0 {
-		msgType = proto.MsgAccessAddDevice // 有专用常量就换成对应枚举
-	}
-
-	ForwardClientHTTP(c, a.manager, req.TargetID, msgType, http.MethodPost, "/access/device/list", raw)
+	ForwardClientHTTP(c, a.manager, req.TargetID, req.Type, http.MethodPost, "/access/device/list", raw)
 }
 
 func (a *Access) AddDevice(c *gin.Context) {
